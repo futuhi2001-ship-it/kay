@@ -34,13 +34,16 @@ logger = logging.getLogger(__name__)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 
-# Telegram redirect destination
-LEARN_URL = "https://t.me/highplugaus"
+REDIRECT_URL = "https://t.me/highplugaus"
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "."))
 DATA_FILE = DATA_DIR / "users.json"
+MODE_FILE = DATA_DIR / "bot_mode.json"
 
 MAX_CHARS = 4500
+
+# Translator mode is the default.
+GLOBAL_BOT_MODE = "REVERSE"
 
 LANGUAGES = {
     "en": "English",
@@ -60,12 +63,56 @@ LANGUAGES = {
     "sw": "Swahili",
 }
 
+USERS = {}
+
+
+# --------------------------------------------------
+# MODE STORAGE
+# --------------------------------------------------
+
+def load_mode():
+    global GLOBAL_BOT_MODE
+
+    try:
+        if MODE_FILE.exists():
+            data = json.loads(MODE_FILE.read_text(encoding="utf-8"))
+            mode = data.get("mode", "REVERSE")
+
+            if mode in ("REDIRECT", "REVERSE"):
+                GLOBAL_BOT_MODE = mode
+
+    except Exception as exc:
+        logger.warning("Could not load bot mode: %s", exc)
+
+
+def save_mode():
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+        MODE_FILE.write_text(
+            json.dumps({"mode": GLOBAL_BOT_MODE}),
+            encoding="utf-8"
+        )
+
+    except Exception as exc:
+        logger.warning("Could not save bot mode: %s", exc)
+
+
+def set_mode(mode):
+    global GLOBAL_BOT_MODE
+
+    if mode not in ("REDIRECT", "REVERSE"):
+        return
+
+    GLOBAL_BOT_MODE = mode
+    save_mode()
+
+    logger.info("Bot mode changed to %s", mode)
+
+
 # --------------------------------------------------
 # USER STORAGE
 # --------------------------------------------------
-
-USERS = {}
-
 
 def load_users():
     global USERS
@@ -75,6 +122,7 @@ def load_users():
             USERS = json.loads(
                 DATA_FILE.read_text(encoding="utf-8")
             )
+
     except Exception as exc:
         logger.warning("Could not load users: %s", exc)
         USERS = {}
@@ -110,11 +158,15 @@ def get_user(user_id):
 # KEYBOARDS
 # --------------------------------------------------
 
-def learn_button():
-    return InlineKeyboardButton(
-        "🚀 Join @highplugaus",
-        url=LEARN_URL
-    )
+def redirect_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🚀 Join @highplugaus",
+                url=REDIRECT_URL
+            )
+        ]
+    ])
 
 
 def main_keyboard():
@@ -125,7 +177,12 @@ def main_keyboard():
                 callback_data="menu:lang"
             )
         ],
-        [learn_button()]
+        [
+            InlineKeyboardButton(
+                "🚀 Join @highplugaus",
+                url=REDIRECT_URL
+            )
+        ]
     ])
 
 
@@ -134,7 +191,6 @@ def language_keyboard():
     row = []
 
     for code, name in LANGUAGES.items():
-
         row.append(
             InlineKeyboardButton(
                 name,
@@ -153,24 +209,79 @@ def language_keyboard():
 
 
 # --------------------------------------------------
+# REDIRECT MODE MESSAGE
+# --------------------------------------------------
+
+def redirect_message():
+    return (
+        "👋 Welcome!\n\n"
+        "💰 Want to learn how to earn passive income?\n\n"
+        "Discover more about automated trading and get "
+        "access to a free EA (Expert Advisor).\n\n"
+        "📈 Join our trading community to learn more.\n\n"
+        "👇 Tap the button below to get started!"
+    )
+
+
+# --------------------------------------------------
+# ADMIN MODE SWITCH
+# --------------------------------------------------
+
+async def mode_switch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    if not update.effective_user:
+        return
+
+    if ADMIN_ID == 0 or update.effective_user.id != ADMIN_ID:
+        return
+
+    keyword = (update.message.text or "").strip().upper()
+
+    if keyword == "REDIRECT":
+
+        set_mode("REDIRECT")
+
+        await update.message.reply_text(
+            "✅ REDIRECT MODE ACTIVATED.\n\n"
+            "The bot will now display the promotional message "
+            "and the @highplugaus button."
+        )
+
+    elif keyword == "REVERSE":
+
+        set_mode("REVERSE")
+
+        await update.message.reply_text(
+            "✅ TRANSLATOR MODE ACTIVATED.\n\n"
+            "The bot has returned to normal translation mode."
+        )
+
+
+# --------------------------------------------------
 # START COMMAND
 # --------------------------------------------------
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+    if GLOBAL_BOT_MODE == "REDIRECT":
+
+        await update.message.reply_text(
+            redirect_message(),
+            reply_markup=redirect_keyboard()
+        )
+
+        return
+
     user = get_user(update.effective_user.id)
 
-    target = LANGUAGES.get(
-        user["lang"],
-        "English"
-    )
+    target = LANGUAGES.get(user["lang"], "English")
 
     text = (
         "👋 Welcome to the Translator Bot!\n\n"
         "Send me any text and I will translate it for you.\n\n"
-        "🌐 Current target language: " + target + "\n\n"
-        "Use /lang to change your language.\n\n"
-        "🚀 Join @highplugaus for more updates."
+        "🌐 Current target language: "
+        + target
+        + "\n\nUse /lang to change your language."
     )
 
     await update.message.reply_text(
@@ -185,19 +296,23 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        await update.message.reply_text(
+            redirect_message(),
+            reply_markup=redirect_keyboard()
+        )
+        return
+
     text = (
         "📖 HOW TO USE THIS BOT\n\n"
-        "1. Send any text to translate it.\n"
-        "2. Use /lang to choose your target language.\n"
-        "3. Use /learn to visit @highplugaus.\n\n"
+        "Send any text to translate it.\n\n"
         "Available commands:\n"
         "/start - Start the bot\n"
         "/help - Help information\n"
         "/lang - Choose language\n"
         "/learn - Visit @highplugaus\n"
         "/stop - Stop announcements\n"
-        "/resume - Receive announcements again\n\n"
-        "🚀 Join @highplugaus for more updates."
+        "/resume - Receive announcements again"
     )
 
     await update.message.reply_text(
@@ -212,6 +327,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def lang_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        return
+
     await update.message.reply_text(
         "🌐 Choose the language to translate into:",
         reply_markup=language_keyboard()
@@ -219,18 +337,14 @@ async def lang_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # --------------------------------------------------
-# LEARN / REDIRECT COMMAND
+# LEARN COMMAND
 # --------------------------------------------------
 
 async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    keyboard = InlineKeyboardMarkup([
-        [learn_button()]
-    ])
-
     await update.message.reply_text(
-        "🚀 Visit @highplugaus by tapping the button below:",
-        reply_markup=keyboard
+        "🚀 Visit @highplugaus:",
+        reply_markup=redirect_keyboard()
     )
 
 
@@ -240,13 +354,14 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    get_user(update.effective_user.id)["announcements"] = False
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        return
 
+    get_user(update.effective_user.id)["announcements"] = False
     save_users()
 
     await update.message.reply_text(
-        "✅ You will no longer receive announcements.\n"
-        "Use /resume to turn them back on."
+        "✅ Announcements stopped. Use /resume to turn them back on."
     )
 
 
@@ -256,8 +371,10 @@ async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    get_user(update.effective_user.id)["announcements"] = True
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        return
 
+    get_user(update.effective_user.id)["announcements"] = True
     save_users()
 
     await update.message.reply_text(
@@ -266,7 +383,7 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # --------------------------------------------------
-# BUTTON CALLBACK HANDLER
+# CALLBACK HANDLER
 # --------------------------------------------------
 
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -274,6 +391,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
 
     await query.answer()
+
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        return
 
     data = query.data or ""
 
@@ -291,7 +411,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if code in LANGUAGES:
 
             get_user(query.from_user.id)["lang"] = code
-
             save_users()
 
             await query.message.reply_text(
@@ -307,6 +426,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def translate_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+    if GLOBAL_BOT_MODE == "REDIRECT":
+        return
+
     text = (update.message.text or "").strip()
 
     if not text:
@@ -315,15 +437,13 @@ async def translate_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(text) > MAX_CHARS:
 
         await update.message.reply_text(
-            "⚠️ That text is too long. Please keep it under "
+            "⚠️ Text is too long. Maximum "
             + str(MAX_CHARS)
             + " characters."
         )
-
         return
 
     user = get_user(update.effective_user.id)
-
     target = user["lang"]
 
     try:
@@ -341,9 +461,8 @@ async def translate_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.warning("Translation failed: %s", exc)
 
         await update.message.reply_text(
-            "❌ Sorry, translation failed. Please try again."
+            "❌ Translation failed. Please try again."
         )
-
         return
 
     await update.message.reply_text(
@@ -352,7 +471,7 @@ async def translate_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # --------------------------------------------------
-# ADMIN BROADCAST COMMAND
+# ADMIN BROADCAST
 # --------------------------------------------------
 
 async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -367,17 +486,9 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "Usage: /broadcast your message here"
         )
-
         return
 
-    keyboard = InlineKeyboardMarkup([
-        [learn_button()]
-    ])
-
-    footer = (
-        "\n\n🚀 Follow @highplugaus for more updates."
-        "\n\n(Send /stop to stop receiving announcements.)"
-    )
+    keyboard = redirect_keyboard()
 
     sent = 0
     failed = 0
@@ -391,7 +502,7 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             await context.bot.send_message(
                 chat_id=int(user_id),
-                text="📢 ANNOUNCEMENT\n\n" + message + footer,
+                text="📢 ANNOUNCEMENT\n\n" + message,
                 reply_markup=keyboard
             )
 
@@ -409,7 +520,6 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 user_id,
                 exc
             )
-
             failed += 1
 
         await asyncio.sleep(0.05)
@@ -417,7 +527,7 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_users()
 
     await update.message.reply_text(
-        "✅ Broadcast finished!\n\n"
+        "✅ Broadcast finished!\n"
         "Sent: " + str(sent) + "\n"
         "Failed: " + str(failed)
     )
@@ -430,11 +540,21 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
 
     load_users()
+    load_mode()
 
     app = (
         Application.builder()
         .token(BOT_TOKEN)
         .build()
+    )
+
+    # Admin-only mode keywords.
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            mode_switch
+        ),
+        group=-1
     )
 
     app.add_handler(
@@ -476,8 +596,7 @@ def main():
         )
     )
 
-    logger.info("Translator Bot is running...")
-    logger.info("Redirect destination: %s", LEARN_URL)
+    logger.info("Bot started in %s mode", GLOBAL_BOT_MODE)
 
     app.run_polling(
         allowed_updates=Update.ALL_TYPES
